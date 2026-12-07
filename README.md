@@ -58,6 +58,11 @@ start.bat   Windows 启动脚本
 - `pipeline/` 会读取本机通达信安装目录（`vipdoc/*/lday/*.day`、`T0002/hq_cache/tdxzs.cfg`、`infoharbor_block.dat` 等），路径自动探测，可用环境变量 `TDX_HOME` 指定。
 - 新闻抓取依赖公开网页/接口，站点策略变化可能导致部分源失败，脚本会降级并记录。
 
+## 在线讲解页
+
+- `ai/model-explainer.html`：模型原理交互讲解（TF-IDF 计算器、基尼阈值拖动、森林投票动画）
+- 题材雷达顶部「说明」进入口径说明页
+
 ## 阅读顺序
 
 1. [docs/使用手册-胜率提升指南.md](docs/使用手册-胜率提升指南.md)：怎么用、哪些组合有正超额、哪些是反例
