@@ -1,0 +1,13 @@
+# 运行产物（可重新生成）
+data/raw/
+*.log
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+Thumbs.db
+
+# 本地专属
+*.lnk
+*.zip
+.env

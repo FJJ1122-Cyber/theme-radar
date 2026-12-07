@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>题材雷达 · 模型原理讲解：TF-IDF × 随机森林</title>
+<meta name="description" content="用总分结构讲清楚为什么用 TF-IDF 与随机森林、它们是什么、以及本项目的具体实现方式。">
+<link rel="stylesheet" href="model-explainer.css">
+</head>
+<body>
+<div class="progress" id="progress"></div>
+
+<aside class="rail">
+  <div class="rail-brand">
+    <span class="dot"></span>
+    <div>
+      <b>题材雷达</b>
+      <small>模型原理讲解 · v4</small>
+    </div>
+  </div>
+
+  <nav class="rail-nav" id="railNav">
+    <a href="#overview" class="active"><i>总</i>一句话与全景</a>
+    <a href="#why"><i>1</i>为什么用这两个模型</a>
+    <a href="#tfidf"><i>2</i>TF-IDF 是什么</a>
+    <a href="#forest"><i>3</i>随机森林是什么</a>
+    <a href="#how"><i>4</i>本项目怎么实现</a>
+    <a href="#verify"><i>5</i>效果如何验证</a>
+    <a href="#limits"><i>6</i>局限与下一步</a>
+  </nav>
+
+  <div class="rail-foot">
+    <a href="../index.html">← 返回题材雷达</a>
+    <a href="panorama.html">题材雷达（全景看板）→</a>
+      <a href="panorama.html">题材雷达（题材概率 × 产业穿透）→</a>
+  </div>
+</aside>
+
+<main>
+  <!-- ============================ 总 ============================ -->
+  <section id="overview" class="hero">
+    <div class="chips">
+      <span class="chip">总—分结构</span>
+      <span class="chip">离线可读</span>
+      <span class="chip">含 3 个可交互演示</span>
+    </div>
+    <h1>新闻 → 题材概率<br><em>TF-IDF 与随机森林</em>是怎么做到的</h1>
+    <p class="lede">
+      一句话：<b>用 TF-IDF 把“新闻里在说什么”量化成向量，用随机森林把“这些信号和未来涨跌”之间的非线性关系学出来</b>，
+      最后输出每个题材未来 3 个交易日跑赢大盘的概率。
+    </p>
+
+    <div class="pipeline" aria-label="流水线">
+      <div class="pipe-node">
+        <span class="pn-ico">📰</span>
+        <b>新闻语料</b>
+        <small>11,583 篇 / 32 天<br>东财 · 同花顺 · 新浪</small>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-node hot">
+        <span class="pn-ico">🧮</span>
+        <b>TF-IDF 向量</b>
+        <small>词表 ≈105 万<br>idf 加权 + L2 归一</small>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-node">
+        <span class="pn-ico">🎯</span>
+        <b>题材投影</b>
+        <small>余弦投影累加<br>得到每日题材热度</small>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-node">
+        <span class="pn-ico">📊</span>
+        <b>21 维特征</b>
+        <small>新闻 + 技术面 + 相对强弱<br>按日截面归一</small>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-node hot">
+        <span class="pn-ico">🌲</span>
+        <b>随机森林</b>
+        <small>150 棵树 · 深度 9<br>输出 0~1 概率</small>
+      </div>
+    </div>
+
+    <div class="cards3">
+      <div class="mini-card">
+        <b>为什么</b>
+        <p>规则打分的权重是拍脑袋定的、跨日不可比、无法验证；TF-IDF 和随机森林分别补上“消息面量化”和“可验证的概率输出”。</p>
+        <a href="#why">看论证 →</a>
+      </div>
+      <div class="mini-card">
+        <b>是什么</b>
+        <p>TF-IDF = 词频 × 逆文档频率，衡量一个词对本篇文档的代表性；随机森林 = 很多棵决策树投票，天然输出概率、能算特征重要性。</p>
+        <a href="#tfidf">看定义 →</a>
+      </div>
+      <div class="mini-card">
+        <b>怎么实现</b>
+        <p>纯 Python + numpy 自实现（环境装不上 sklearn）：分词 → 建 idf 字典 → 题材向量投影 → 截面归一 → 3 日平衡标签 → walk-forward 训练与验证。</p>
+        <a href="#how">看代码 →</a>
+      </div>
+    </div>
+
+    <div class="metrics-strip">
+      <div><b>0.603</b><span>题材 RF 样本外 AUC</span></div>
+      <div><b>45.0%</b><span>Top10 题材命中率（基准 33.3%）</span></div>
+      <div><b>0.573</b><span>个股 RF 样本外 AUC</span></div>
+      <div><b>1,047,983</b><span>TF-IDF 词表规模</span></div>
+    </div>
+  </section>
+
+  <!-- ============================ 为什么 ============================ -->
+  <section id="why" class="block">
+    <header class="sec-head">
+      <span class="k">01</span>
+      <h2>为什么是这两个模型？</h2>
+      <p>先看旧方案（纯规则打分）错在哪，就知道每个模型各补了哪块。</p>
+    </header>
+
+    <div class="why-grid">
+      <div class="why-card">
+        <h3>① 权重靠人定</h3>
+        <p>旧版把「热度 46%、资金 34%、低位 20%」写死在配置里。为什么是 46 而不是 60？没有依据，换个月份就可能失效。</p>
+        <p class="fix"><b>随机森林补上：</b>权重从数据里学出来，每棵树自己找分裂点，特征重要性由模型给出（可复查）。</p>
+      </div>
+      <div class="why-card">
+        <h3>② 跨日不可比</h3>
+        <p>“热度 80 分”只在同一天内部有意义；今天 80 分可能比昨天 60 分还冷。旧版也没有历史板块数据，无法回测。</p>
+        <p class="fix"><b>截面归一补上：</b>所有特征按交易日转成百分位 0~1，跨日可比；同花顺板块日线提供 384 个板块的 260 天历史。</p>
+      </div>
+      <div class="why-card">
+        <h3>③ 无法验证</h3>
+        <p>规则版从没回答过“这套分到底准不准”。没有样本外评估，就无法判断一个改动是变好还是变坏。</p>
+        <p class="fix"><b>walk-forward 补上：</b>用今天之前的数据训练、预测今天，逐日滚动，得到真正的样本外指标（AUC / Top10 命中率）。</p>
+      </div>
+    </div>
+
+    <div class="why-quote">
+      <span>所以：</span>
+      <b>TF-IDF 负责“消息面是什么”，随机森林负责“消息面 + 技术面如何映射到未来概率”。</b>
+      一个解决“新闻没法进模型”，一个解决“规则没法验证”。
+    </div>
+
+    <div class="table-wrap">
+      <table class="cmp">
+        <thead>
+          <tr><th>维度</th><th>v3 规则版</th><th>v4 本版</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>题材热度</td><td>词典命中次数 + 人工加权</td><td><b>TF-IDF 向量投影</b>（单条新闻=文档）</td></tr>
+          <tr><td>催生概率</td><td>固定公式 + 人工 z 权重</td><td><b>随机森林</b>训练出的概率</td></tr>
+          <tr><td>板块历史</td><td>无（只有当日快照）</td><td>同花顺日线 384 个板块 × 260 天</td></tr>
+          <tr><td>标签</td><td>无</td><td>未来 3 日超额收益，当日截面 Top1/3</td></tr>
+          <tr><td>验证</td><td>无</td><td>walk-forward 样本外 10 天</td></tr>
+          <tr><td>可解释性</td><td>人读公式</td><td>特征重要性 + 每题材前 3 条证据新闻</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================ TF-IDF ============================ -->
+  <section id="tfidf" class="block">
+    <header class="sec-head">
+      <span class="k">02</span>
+      <h2>TF-IDF 是什么？</h2>
+      <p>词频（TF）× 逆文档频率（IDF）：一个词在本文里出现得多、在语料里出现得少，才最能代表本文。</p>
+    </header>
+
+    <div class="formula-row">
+      <div class="formula">
+        <div class="f-label">词频 TF</div>
+        <div class="f-body">tf(t,d) = 词 t 在文档 d 中出现次数 ÷ d 的总词数</div>
+      </div>
+      <div class="f-op">×</div>
+      <div class="formula">
+        <div class="f-label">逆文档频率 IDF</div>
+        <div class="f-body">idf(t) = ln( (1 + N) ÷ (1 + df(t)) ) + 1</div>
+      </div>
+      <div class="f-op">=</div>
+      <div class="formula accent">
+        <div class="f-label">权重</div>
+        <div class="f-body">w(t,d) = tf × idf  → 再整篇做 L2 归一化</div>
+      </div>
+    </div>
+
+    <p class="note">
+      N = 文档总数，df(t) = 含 t 的文档数。<b>+1 平滑</b>保证没在训练语料出现的词也有 idf（= ln(1+N)+1），
+      同时避免 df=0 时除零；ln 让“罕见词”的加分不会失控。
+    </p>
+
+    <div class="split2">
+      <div>
+        <h3>为什么 IDF 能挑出“有信息量”的词</h3>
+        <ul class="list">
+          <li>「回购」「人形机器人」——只出现在少数新闻里 → df 小 → <b>idf 大</b> → 权重高，能代表题材。</li>
+          <li>「公司」「今天」「A股」——几乎每篇都有 → df ≈ N → <b>idf 接近下限</b> → 权重被压低，等于自动过滤停用词。</li>
+          <li>本项目连词的「领域稀有度」也是从 11,583 篇真实新闻里算出来的，不是人工词表。</li>
+        </ul>
+
+        <h3>为什么还要 L2 归一化</h3>
+        <p class="muted">长新闻天然词多、权重和更大。归一化后每个文档向量长度都是 1，比较的是“方向”（说了什么）而不是“篇幅”（说了多少），后面的余弦投影才公平。</p>
+      </div>
+
+      <div class="demo" id="demoTfidf">
+        <div class="demo-head">
+          <b>可交互演示 ① TF-IDF 计算器</b>
+          <span>语料 = 下方 6 条示例新闻（真实语料是 11,583 篇）</span>
+        </div>
+        <div class="demo-tools">
+          <input id="tfWord" type="text" value="回购" maxlength="6" aria-label="输入要计算的词">
+          <button id="tfCalc" class="btn">计算</button>
+          <div class="chips" id="tfChips">
+            <button data-w="回购">回购</button>
+            <button data-w="机器人">机器人</button>
+            <button data-w="涨停">涨停</button>
+            <button data-w="公司">公司</button>
+          </div>
+        </div>
+        <div class="demo-note" id="tfNote">输入 2~6 个字，或点上面的词。</div>
+        <div class="demo-table" id="tfTable"></div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <b>本项目的一个工程细节：</b>中文没有空格，这里用<b>字符 2~4 元 n-gram</b> 代替分词器——
+      「人形机器人」会被切成「人形」「形机」「机器人」等片段，天然覆盖新词、不需要词典。
+      代价是词表膨胀到约 105 万项（所以只存 idf 字典，不建完整稀疏矩阵）。
+    </div>
+  </section>
+
+  <!-- ============================ 随机森林 ============================ -->
+  <section id="forest" class="block">
+    <header class="sec-head">
+      <span class="k">03</span>
+      <h2>随机森林是什么？</h2>
+      <p>一棵决策树容易过拟合；很多棵“各看一部分数据、各看一部分特征”的树一起投票，就稳了。</p>
+    </header>
+
+    <div class="split2">
+      <div>
+        <h3>第一层：决策树</h3>
+        <p>每次挑一个特征和一个阈值，把样本切成左右两堆，让两堆的“纯度”尽量高。分类树用<b>基尼不纯度</b>衡量不纯：</p>
+        <div class="formula inline">
+          <div class="f-body">Gini(node) = 2 · p · (1 − p)，p = 正样本占比</div>
+        </div>
+        <p class="muted">p=0.5 时 Gini 最大（0.5，最混乱），p=0 或 1 时 Gini=0（最纯）。分裂前后加权 Gini 下降最多的（特征, 阈值）就是最佳分裂。</p>
+
+        <ul class="list">
+          <li><b>max_depth</b> 限层数、<b>min_leaf</b> 限每叶最少样本 —— 防止把噪声也学进去。</li>
+          <li><b>mtry = √特征数</b>：每次分裂只允许在随机抽的 √p 个特征里选最优，增加树的差异性。</li>
+          <li>叶子输出正样本占比，就是这棵树对该样本的“概率”。</li>
+        </ul>
+      </div>
+
+      <div class="demo" id="demoGini">
+        <div class="demo-head">
+          <b>可交互演示 ② 一刀切下去，基尼怎么变</b>
+          <span>拖动阈值，观察两边纯度和加权 Gini</span>
+        </div>
+        <div class="demo-slider">
+          <input id="giniRange" type="range" min="2" max="98" value="50">
+          <span id="giniVal">阈值 = 50</span>
+        </div>
+        <div class="gini-plot" id="giniPlot"></div>
+        <div class="gini-stats">
+          <div><b id="gLeft">0.00</b><span>左 Gini</span></div>
+          <div><b id="gRight">0.00</b><span>右 Gini</span></div>
+          <div class="hl"><b id="gWeighted">0.00</b><span>加权 Gini</span></div>
+          <div><b id="gBest">—</b><span>最优阈值</span></div>
+        </div>
+        <div class="demo-note" id="giniNote">模型会扫描所有候选阈值，取加权 Gini 最小的那个。</div>
+      </div>
+    </div>
+
+    <div class="split2 rev">
+      <div>
+        <h3>第二层：Bagging + 随机特征</h3>
+        <p>随机森林训练 <b>150 棵树</b>，每棵树：</p>
+        <ol class="list num">
+          <li>从训练集里<b>有放回抽 n 个样本</b>（bootstrap），有的样本出现多次、有的从不出现；</li>
+          <li>每次分裂只在<b>随机 √p 个特征</b>里选最优；</li>
+          <li>长到限定深度/叶大小后停止。</li>
+        </ol>
+        <p>预测时 150 棵树各给一个概率，<b>取平均</b>就是最终概率；各树重要性取平均就是特征重要性。因为每棵树只看到部分数据，单棵的过拟合误差会互相抵消。</p>
+      </div>
+
+      <div class="demo" id="demoVote">
+        <div class="demo-head">
+          <b>可交互演示 ③ 森林投票（示意）</b>
+          <span>5 棵小树各看一眼样本，投票取平均</span>
+        </div>
+        <div class="vote-grid" id="voteGrid"></div>
+        <div class="vote-result">
+          <div class="bar"><i id="voteBar"></i></div>
+          <div class="vote-text">平均概率 <b id="voteProb">—</b> → 判定 <b id="voteCall">—</b></div>
+        </div>
+        <button id="voteReroll" class="btn">重新抽一批树</button>
+        <div class="demo-note">示意实现：真实模型每棵树独立 bootstrap，这里是同等精神的最小演示。</div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <b>为什么随机森林“天然输出概率”却没有“过度自信”？</b>
+      单棵树在叶子上给的占比很粗（1/8、2/8…），森林平均后变成细粒度概率；
+      同时因为每棵树的样本、特征都不同，预测会分散，概率天然落在 0.3~0.7 这种“保留态度”的区间——这在金融预测里是好事，模型不该假装确定。
+    </div>
+  </section>
+
+  <!-- ============================ 怎么实现 ============================ -->
+  <section id="how" class="block">
+    <header class="sec-head">
+      <span class="k">04</span>
+      <h2>本项目是怎么实现的？</h2>
+      <p>六步管线，全部在 <code>pipeline/theme_radar_ml.py</code>（约 880 行）与 <code>pipeline/market_ai.py</code> 里，只依赖 numpy。</p>
+    </header>
+
+    <div class="steps">
+      <article class="step">
+        <div class="step-no">1</div>
+        <div class="step-body">
+          <h3>抓数据：新闻、板块日线、个股日线</h3>
+          <p>新闻来自东财 7×24、东财财经导读、同花顺快讯、新浪 7×24 四个源，按标题前 40 字去重 → 11,583 篇 / 32 天。
+             板块历史靠 <code>thsmap.js</code> 里 456 个同花顺概念代码，用 <code>d.10jqka.com.cn/v6/line/bk_&lt;code&gt;/01/all.js</code> 拉日线（384 个成功）。</p>
+          <pre><code>THS_LINE = "https://d.10jqka.com.cn/v6/line/bk_%s/01/all.js?_=%d"
+# price 每根 4 个整数：最低、开-最低、高-最低、收-最低，统一 /priceFactor</code></pre>
+        </div>
+      </article>
+
+      <article class="step">
+        <div class="step-no">2</div>
+        <div class="step-body">
+          <h3>建 TF-IDF：分词 → df → idf 字典</h3>
+          <p>中文按 2~4 字 n-gram 切，行业词典命中词再重复一次加权；逐文档统计 tf，先算出全语料 df，再得到 idf。</p>
+          <pre><code>def tokenize(text):
+    text = re.sub(r"\s+", "", text or "")
+    toks = []
+    for n in (2, 3, 4):
+        for i in range(0, len(text) - n + 1):
+            seg = text[i:i + n]
+            if re.fullmatch(r"[\u4e00-\u9fa5]+", seg):
+                toks.append(seg)
+    toks += market_ai.lexicon_hits(text) * 2
+    return toks</code></pre>
+          <pre><code># 只存 idf 字典（105 万项），不建完整稀疏矩阵
+self.idf = {t: math.log((1.0 + self.n) / (1.0 + c)) + 1.0 for t, c in df.items()}</code></pre>
+        </div>
+      </article>
+
+      <article class="step">
+        <div class="step-no">3</div>
+        <div class="step-body">
+          <h3>新闻向量 × 题材向量 = 题材热度</h3>
+          <p>题材名先去后缀（概念/指数/精选…）、去括号括注，切成 n-gram 集合，做单位向量；
+             然后把每篇新闻的 TF-IDF 向量与题材向量做<b>余弦投影</b>，再乘上该新闻的「权威 × 质量 × 影响」权重，按天累加。</p>
+          <pre><code>for name, tvec in tv.items():
+    s = 0.0
+    for t, ww in tvec.items():
+        v = vec.get(t)
+        if v:
+            s += v * ww            # 余弦投影：共享词权重之和
+    acc[day][name] += s * w        # w = 权威 × (0.55+0.45×质量) × (0.55+0.45×影响)</code></pre>
+          <p class="muted">得到每个题材每天的：TF-IDF 热度、新闻条数、平均权威/质量/影响、政策率、来源数、趋势比等。</p>
+        </div>
+      </article>
+
+      <article class="step">
+        <div class="step-no">4</div>
+        <div class="step-body">
+          <h3>拼 21 维特征，按日截面归一</h3>
+          <p>新闻面 11 维 + 技术面 6 维 + 相对强弱 3 维 + 背离 1 维。所有特征在每个交易日内部做百分位排名，消除量纲和 regime 差异。</p>
+          <div class="table-wrap small">
+            <table class="feat">
+              <thead><tr><th>组</th><th>特征</th></tr></thead>
+              <tbody>
+                <tr><td>新闻 / TF-IDF</td><td>tfidf_mass、tfidf_share、doc_count、avg_authority、avg_quality、avg_impact、policy_rate、source_div、mass_prev1、trend_ratio、mass_5d</td></tr>
+                <tr><td>板块技术面</td><td>board_ret1、board_ret5、board_ret20、board_vol20、board_ma20_gap、board_rsi14</td></tr>
+                <tr><td>相对强弱</td><td>rel_ret1、rel_ret5、rel_ret20（板块收益 − 上证收益）</td></tr>
+                <tr><td>交互项</td><td>news_price_gap = TF-IDF 热度截面分位 − 当日涨幅截面分位（消息热、价格没动）</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre><code>order = np.argsort(np.argsort(vals, kind="stable"), kind="stable").astype(float)
+Xc[ks, f] = order / max(1.0, float(len(ks) - 1))   # 当日截面 → 0~1 百分位</code></pre>
+        </div>
+      </article>
+
+      <article class="step">
+        <div class="step-no">5</div>
+        <div class="step-body">
+          <h3>造标签：未来 3 日超额收益，当日截面 Top1/3</h3>
+          <p>标签不是“明天一定涨”，而是<b>未来 3 个交易日相对上证累计超额收益，位于当日可比板块前 1/3</b>。
+             这样正负样本接近 1:2 的平衡比例，且剔除大盘整体涨跌的影响。</p>
+          <pre><code>fwd = 未来 3 日板块累计收益 − 未来 3 日上证累计收益
+thr = float(np.quantile(vals, 2.0 / 3.0))     # 当日截面 2/3 分位
+y[k] = 1.0 if exc[k] >= thr else 0.0</code></pre>
+          <p class="muted">单日标签的样本外 AUC 只有 0.45~0.53，换成 3 日累计后升到 0.60——说明“题材催生”本身就是多日过程，标签必须匹配这个时间尺度。</p>
+        </div>
+      </article>
+
+      <article class="step">
+        <div class="step-no">6</div>
+        <div class="step-body">
+          <h3>训练与 walk-forward 验证</h3>
+          <p>不用随机切分（会穿越未来），而是<b>按日滚动</b>：用今天之前的所有样本训练，预测今天，再往前滚一天。</p>
+          <pre><code>for day in oos_days:
+    tr = [k for k, m in enumerate(meta) if m[0] < day]
+    te = [k for k, m in enumerate(meta) if m[0] == day]
+    rf = market_ai.RandomForest(n_trees=120, max_depth=8, min_leaf=10, seed=7)
+    rf.fit(X[tr], y[tr])
+    pr = rf.predict_proba(X[te])</code></pre>
+          <p>最终模型用全部 150 棵树训练；同时统计「每天概率最高的 10 个题材里真正上涨的比例」作为业务指标（Top10 命中率）。</p>
+        </div>
+      </article>
+    </div>
+
+    <div class="callout gold">
+      <b>为什么不用 sklearn？</b>
+      这台机器的 Python 环境里装不上（镜像源无匹配版本）。所以 CART 的分裂搜索用前缀和向量化自己写，
+      训练 150 棵树的耗时控制在分钟级；好处是整个管线只依赖 numpy，迁移到任何机器都能跑。
+    </div>
+  </section>
+
+  <!-- ============================ 验证 ============================ -->
+  <section id="verify" class="block">
+    <header class="sec-head">
+      <span class="k">05</span>
+      <h2>效果如何验证？</h2>
+      <p>样本外 = 模型训练时没见过的未来数据。这里列出 2026-11 中旬 ~ 12-01 的 walk-forward 结果。</p>
+    </header>
+
+    <div class="table-wrap">
+      <table class="cmp">
+        <thead>
+          <tr><th>模型</th><th>ACC</th><th>AUC</th><th>Top10 命中率</th><th>基准</th><th>lift</th><th>样本外</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>题材方向（未来 3 日）</td><td>66.1%</td><td><b>0.603</b></td><td><b>45.0%</b></td><td>33.3%</td><td>+11.7pp</td><td>3,840 / 10 天</td></tr>
+          <tr><td>个股超额（次日）</td><td>54.2%</td><td><b>0.573</b></td><td><b>81.3%</b></td><td>60.6%</td><td>+21.1pp</td><td>1,274 / 8 天</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="split2">
+      <div>
+        <h3>指标怎么读</h3>
+        <ul class="list">
+          <li><b>AUC</b>：随机抽一个正样本和一个负样本，模型给正样本打分更高的概率。0.5=瞎猜，0.6=有边际。</li>
+          <li><b>ACC 高但 AUC 低</b>：说明模型只是学会了“多数类”，不能用于排序——所以本项目以 AUC 和 Top-K 命中率为准。</li>
+          <li><b>Top10 命中率 45%</b>：每天只取概率最高的 10 个题材，45% 真的在未来 3 日跑赢；全市场基准是 33.3%。</li>
+          <li><b>lift</b>：相对基准的提升幅度，是“雷达有没有用”的直接度量。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>特征重要性 Top5</h3>
+        <div class="imp-bars">
+          <div class="imp"><span>board_vol20</span><i style="width:100%"></i><b>0.100</b></div>
+          <div class="imp"><span>board_rsi14</span><i style="width:100%"></i><b>0.100</b></div>
+          <div class="imp"><span>board_ma20_gap</span><i style="width:96%"></i><b>0.096</b></div>
+          <div class="imp"><span>board_ret5</span><i style="width:78%"></i><b>0.078</b></div>
+          <div class="imp"><span>rel_ret5</span><i style="width:76%"></i><b>0.076</b></div>
+        </div>
+        <p class="muted">技术面（波动、RSI、均线偏离、5 日动量）整体比纯新闻特征更重要；新闻特征主要负责区分“同一技术形态下哪个题材更有催化”。</p>
+      </div>
+    </div>
+
+    <h3>复跑命令</h3>
+    <pre class="cmd"><code>cd "D:\Deep Seek Harness\插件安装\topic-hotspot-miner-v2\pipeline"
+python theme_radar_ml.py                  # 全量，约 2~4 分钟
+python theme_radar_ml.py --wf-days 10     # 指定样本外滚动天数
+python theme_radar_ml.py --trees 300      # 加树（更稳但更慢）</code></pre>
+    <p class="muted">输出写入 <code>data/theme-radar.json</code>，页面 <a href="panorama.html">panorama.html</a> 自动读取。</p>
+  </section>
+
+  <!-- ============================ 局限 ============================ -->
+  <section id="limits" class="block">
+    <header class="sec-head">
+      <span class="k">06</span>
+      <h2>局限与下一步</h2>
+      <p>模型只能说“相对排序有效”，不能当成预测涨跌的水晶球。</p>
+    </header>
+
+    <div class="grid2">
+      <div class="limit">
+        <b>样本量</b>
+        <p>新闻历史只有 32 天（21 个交易日），训练样本 7,296 条。扩到 60~90 天后 AUC 可能进一步稳定。</p>
+      </div>
+      <div class="limit">
+        <b>数据缺口</b>
+        <p>东财 clist / push2his 对本机 IP 限流，成交额与主力净额字段暂时缺失，板块日线只有收盘价。限流解除后重跑会自动补回。</p>
+      </div>
+      <div class="limit">
+        <b>标签时间尺度</b>
+        <p>3 日标签意味着最近 3 天只能作为预测目标而不能参与训练；对超短线的解释力弱于中线。</p>
+      </div>
+      <div class="limit">
+        <b>概率含义</b>
+        <p>这里的概率是“当日截面相对排序”，不是真实事件频率。47.1%~72.8% 这样的区间只适合排序，不适合当胜率。</p>
+      </div>
+      <div class="limit">
+        <b>可解释性</b>
+        <p>Random Forest 给的是特征重要性，不是因果解释；某题材概率高不代表它一定涨，只代表“历史上类似形态更多是上涨的”。</p>
+      </div>
+      <div class="limit">
+        <b>下一步</b>
+        <p>① 扩新闻历史到 60 天对比；② Top10 题材推送到飞书/QQ；③ 用龙虎榜、涨停数据补特征；④ 网格搜索树数/深度/min_leaf。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div>
+      <b>题材雷达 v4 · 模型原理讲解</b>
+      <span>TF-IDF × Random Forest · 纯 numpy 自实现</span>
+    </div>
+    <div class="foot-links">
+      <a href="panorama.html">题材雷达</a>
+      <a href="panorama.html#bt">回测</a>
+      <a href="panorama.html">全景看板</a>
+      <a href="../index.html">返回首页</a>
+    </div>
+    <p class="disclaimer">本页仅用于讲解模型原理与工程实现，不构成任何投资建议。数据来自公开接口，指标为历史回测结果，不代表未来收益。</p>
+  </footer>
+</main>
+
+<script src="model-explainer.js"></script>
+</body>
+</html>
